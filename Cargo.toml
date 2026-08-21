@@ -3,7 +3,7 @@ name = "hx-remote"
 version = "0.1.0"
 edition = "2024"
 description = "Open files in an existing Helix session through a tiny LSP bridge"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 
 [[bin]]
 name = "hxr"
