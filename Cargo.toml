@@ -1,0 +1,21 @@
+[package]
+name = "hx-remote"
+version = "0.1.0"
+edition = "2024"
+description = "Open files in an existing Helix session through a tiny LSP bridge"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "hxr"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5", features = ["derive", "env"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
