@@ -1,4 +1,4 @@
-# hx-remote
+# hx-remote | hxr
 
 `hx-remote` is a small Unix-only bridge for opening files in an already-running
 [Helix](https://helix-editor.com/) session. It uses a Unix-domain socket for local
