@@ -8,8 +8,10 @@ The installed executable is named `hxr`:
 
 ```console
 hxr --listen
+hxr --status
 hxr --open src/main.rs Cargo.toml
 hxr --open src/main.rs:50:12
+hxr --stop
 git diff | hxr --stdin-name changes.diff --open -
 ```
 
@@ -92,6 +94,18 @@ Extra Helix arguments can be supplied by repeating `--helix-arg`:
 ```console
 hxr --helix-arg=-w --helix-arg=/tmp/helix-working-directory --listen
 ```
+
+Check whether the selected socket is open and accepting connections with:
+
+```console
+hxr --status
+```
+
+The command exits successfully while a listener is present and unsuccessfully
+otherwise. Stop the bridge sidecar gracefully with `hxr --stop`. If it is not
+responding normally, `hxr --stop --force` terminates it immediately. Both
+commands affect only the server selected by `--socket` or `HXR_SOCKET`; they do
+not close Helix itself.
 
 ## How it works
 

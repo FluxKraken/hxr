@@ -24,16 +24,29 @@ enum Event {
         request: SocketRequest,
         reply: Sender<Result<String, String>>,
     },
+    Stop,
 }
 
-struct SocketGuard {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectionControl {
+    None,
+    Stop,
+    ForceStop,
+}
+
+#[derive(Clone)]
+struct SocketIdentity {
     path: PathBuf,
     device: u64,
     inode: u64,
 }
 
-impl Drop for SocketGuard {
-    fn drop(&mut self) {
+struct SocketGuard {
+    identity: SocketIdentity,
+}
+
+impl SocketIdentity {
+    fn remove_if_same(&self) {
         let Ok(metadata) = fs::symlink_metadata(&self.path) else {
             return;
         };
@@ -43,12 +56,18 @@ impl Drop for SocketGuard {
     }
 }
 
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        self.identity.remove_if_same();
+    }
+}
+
 pub fn run_server(socket_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let (listener, _socket_guard) = bind_socket(&socket_path)?;
+    let (listener, socket_guard) = bind_socket(&socket_path)?;
     let (event_tx, event_rx) = mpsc::channel();
 
     spawn_lsp_reader(event_tx.clone());
-    spawn_socket_listener(listener, event_tx);
+    spawn_socket_listener(listener, event_tx, socket_guard.identity.clone());
 
     event_loop(event_rx)
 }
@@ -93,9 +112,11 @@ fn bind_socket(socket_path: &Path) -> io::Result<(UnixListener, SocketGuard)> {
     fs::set_permissions(socket_path, fs::Permissions::from_mode(0o600))?;
     let metadata = fs::symlink_metadata(socket_path)?;
     let guard = SocketGuard {
-        path: socket_path.to_path_buf(),
-        device: metadata.dev(),
-        inode: metadata.ino(),
+        identity: SocketIdentity {
+            path: socket_path.to_path_buf(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        },
     };
     Ok((listener, guard))
 }
@@ -124,13 +145,20 @@ fn spawn_lsp_reader(event_tx: Sender<Event>) {
     });
 }
 
-fn spawn_socket_listener(listener: UnixListener, event_tx: Sender<Event>) {
+fn spawn_socket_listener(
+    listener: UnixListener,
+    event_tx: Sender<Event>,
+    socket_identity: SocketIdentity,
+) {
     thread::spawn(move || {
         for connection in listener.incoming() {
             match connection {
                 Ok(stream) => {
                     let event_tx = event_tx.clone();
-                    thread::spawn(move || handle_socket_connection(stream, event_tx));
+                    let socket_identity = socket_identity.clone();
+                    thread::spawn(move || {
+                        handle_socket_connection(stream, event_tx, socket_identity)
+                    });
                 }
                 Err(error) => {
                     eprintln!("hxr: socket accept failed: {error}");
@@ -141,7 +169,12 @@ fn spawn_socket_listener(listener: UnixListener, event_tx: Sender<Event>) {
     });
 }
 
-fn handle_socket_connection(mut stream: UnixStream, event_tx: Sender<Event>) {
+fn handle_socket_connection(
+    mut stream: UnixStream,
+    event_tx: Sender<Event>,
+    socket_identity: SocketIdentity,
+) {
+    let mut control = ConnectionControl::None;
     let result = (|| -> Result<String, String> {
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -164,16 +197,28 @@ fn handle_socket_connection(mut stream: UnixStream, event_tx: Sender<Event>) {
 
         let request: SocketRequest = serde_json::from_slice(&request_bytes)
             .map_err(|error| format!("invalid bridge request: {error}"))?;
-        let (reply_tx, reply_rx) = mpsc::channel();
-        event_tx
-            .send(Event::Open {
-                request,
-                reply: reply_tx,
-            })
-            .map_err(|_| "the LSP bridge has stopped".to_owned())?;
-        reply_rx
-            .recv_timeout(Duration::from_secs(10))
-            .map_err(|_| "the LSP bridge did not accept the request in time".to_owned())?
+        match request {
+            SocketRequest::Stop => {
+                control = ConnectionControl::Stop;
+                Ok("server stopping".to_owned())
+            }
+            SocketRequest::ForceStop => {
+                control = ConnectionControl::ForceStop;
+                Ok("server force-stopping".to_owned())
+            }
+            request => {
+                let (reply_tx, reply_rx) = mpsc::channel();
+                event_tx
+                    .send(Event::Open {
+                        request,
+                        reply: reply_tx,
+                    })
+                    .map_err(|_| "the LSP bridge has stopped".to_owned())?;
+                reply_rx
+                    .recv_timeout(Duration::from_secs(10))
+                    .map_err(|_| "the LSP bridge did not accept the request in time".to_owned())?
+            }
+        }
     })();
 
     let response = match result {
@@ -183,6 +228,21 @@ fn handle_socket_connection(mut stream: UnixStream, event_tx: Sender<Event>) {
     if serde_json::to_writer(&mut stream, &response).is_ok() {
         let _ = stream.write_all(b"\n");
         let _ = stream.flush();
+    }
+
+    if control == ConnectionControl::ForceStop {
+        socket_identity.remove_if_same();
+        // SAFETY: Sending SIGKILL to our own process is the requested forced-stop
+        // behavior. getpid always returns the id of this process.
+        let signal_result = unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+        if signal_result == -1 {
+            std::process::abort();
+        }
+        loop {
+            thread::park();
+        }
+    } else if control == ConnectionControl::Stop {
+        let _ = event_tx.send(Event::Stop);
     }
 }
 
@@ -271,6 +331,7 @@ fn event_loop(event_rx: Receiver<Event>) -> Result<(), Box<dyn std::error::Error
                     let _ = reply.send(Ok("queued until Helix finishes initializing".into()));
                 }
             }
+            Event::Stop => return Ok(()),
             Event::LspClosed => return Ok(()),
             Event::FatalInput(error) => {
                 return Err(format!("invalid LSP input: {error}").into());
@@ -300,6 +361,12 @@ fn dispatch_open(
             let path = file.path().to_path_buf();
             scratch_files.push(file);
             (path, None, None)
+        }
+        SocketRequest::Stop | SocketRequest::ForceStop => {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "control request cannot be dispatched as an open request",
+            ));
         }
     };
 

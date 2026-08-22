@@ -2,6 +2,8 @@ use hx_remote::{read_lsp_message, write_lsp_message};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufReader, Write};
+use std::os::unix::net::UnixListener;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -153,6 +155,98 @@ fn opens_files_with_positions_and_piped_scratch_text() {
     );
     drop(lsp_input);
     assert!(child.0.wait().unwrap().success());
+}
+
+#[test]
+fn status_and_stop_follow_the_server_lifecycle() {
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("hxr.sock");
+    let mut child = spawn_server(&socket);
+    wait_for_path(&socket);
+
+    let running = hxr_command(&socket).arg("--status").output().unwrap();
+    assert!(
+        running.status.success(),
+        "status failed: {}",
+        String::from_utf8_lossy(&running.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&running.stdout).contains("listening on"),
+        "unexpected status output: {}",
+        String::from_utf8_lossy(&running.stdout)
+    );
+
+    let stopped = hxr_command(&socket).arg("--stop").output().unwrap();
+    assert!(
+        stopped.status.success(),
+        "stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stdout).trim(),
+        "server stopping"
+    );
+    assert!(child.0.wait().unwrap().success());
+    assert!(!socket.exists(), "graceful stop left the socket behind");
+
+    let not_running = hxr_command(&socket).arg("--status").output().unwrap();
+    assert!(!not_running.status.success());
+    assert!(
+        String::from_utf8_lossy(&not_running.stderr).contains("no socket is listening on"),
+        "unexpected stopped status output: {}",
+        String::from_utf8_lossy(&not_running.stderr)
+    );
+
+    drop(UnixListener::bind(&socket).unwrap());
+    assert!(socket.exists(), "test did not create a stale socket");
+    let stale = hxr_command(&socket).arg("--status").output().unwrap();
+    assert!(
+        !stale.status.success(),
+        "a stale socket was reported as listening"
+    );
+}
+
+#[test]
+fn force_stop_kills_the_server_and_removes_its_socket() {
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("hxr.sock");
+    let mut child = spawn_server(&socket);
+    wait_for_path(&socket);
+
+    let stopped = hxr_command(&socket)
+        .args(["--stop", "--force"])
+        .output()
+        .unwrap();
+    assert!(
+        stopped.status.success(),
+        "forced stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stdout).trim(),
+        "server force-stopping"
+    );
+
+    let status = child.0.wait().unwrap();
+    assert_eq!(status.signal(), Some(libc::SIGKILL));
+    assert!(!socket.exists(), "forced stop left the socket behind");
+}
+
+fn spawn_server(socket: &Path) -> ChildGuard {
+    let child = Command::new(env!("CARGO_BIN_EXE_hxr"))
+        .args(["--socket", socket.to_str().unwrap(), "--lsp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    ChildGuard(child)
+}
+
+fn hxr_command(socket: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hxr"));
+    command.args(["--socket", socket.to_str().unwrap()]);
+    command
 }
 
 fn send_lsp(input: &mut impl Write, message: Value) {

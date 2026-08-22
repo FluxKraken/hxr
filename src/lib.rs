@@ -14,7 +14,7 @@ use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use url::Url;
 
-pub use client::send_socket_request;
+pub use client::{send_socket_request, socket_is_listening};
 pub use server::run_server;
 
 pub const SOCKET_ENV: &str = "HXR_SOCKET";
@@ -32,6 +32,8 @@ pub enum SocketRequest {
         contents: String,
         name: String,
     },
+    Stop,
+    ForceStop,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

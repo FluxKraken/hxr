@@ -7,6 +7,24 @@ use std::time::Duration;
 
 const RESPONSE_LIMIT: u64 = 64 * 1024;
 
+pub fn socket_is_listening(socket_path: &Path) -> io::Result<bool> {
+    match UnixStream::connect(socket_path) {
+        Ok(_) => Ok(true),
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) || error.raw_os_error() == Some(libc::ENOTSOCK) =>
+        {
+            Ok(false)
+        }
+        Err(error) => Err(io::Error::new(
+            error.kind(),
+            format!("cannot check {}: {error}", socket_path.display()),
+        )),
+    }
+}
+
 pub fn send_socket_request(socket_path: &Path, request: &SocketRequest) -> io::Result<String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|error| {
         io::Error::new(

@@ -1,7 +1,7 @@
 use clap::{ArgAction, Parser};
 use hx_remote::{
     SOCKET_ENV, SocketRequest, absolute_path, default_sentinel_path, parse_target,
-    resolve_socket_path, run_server, send_socket_request,
+    resolve_socket_path, run_server, send_socket_request, socket_is_listening,
 };
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
@@ -26,23 +26,35 @@ language-servers = ["hx-remote"]
     name = "hxr",
     version,
     about = "Open files in an existing Helix session",
-    after_help = "Examples:\n  hxr --listen\n  hxr --open src/main.rs Cargo.toml\n  hxr --open src/main.rs:50:12\n  git diff | hxr --stdin-name changes.diff --open -"
+    after_help = "Examples:\n  hxr --listen\n  hxr --status\n  hxr --open src/main.rs Cargo.toml\n  hxr --open src/main.rs:50:12\n  hxr --stop\n  git diff | hxr --stdin-name changes.diff --open -"
 )]
 struct Cli {
     /// Launch Helix with the sentinel document that keeps the bridge alive.
-    #[arg(long, conflicts_with_all = ["open", "lsp", "print_config"])]
+    #[arg(long, conflicts_with_all = ["open", "status", "stop", "lsp", "print_config"])]
     listen: bool,
 
     /// Send the following path or paths to the listening Helix instance.
-    #[arg(long, conflicts_with_all = ["listen", "lsp", "print_config"])]
+    #[arg(long, conflicts_with_all = ["listen", "status", "stop", "lsp", "print_config"])]
     open: bool,
 
+    /// Report whether a Unix socket is open and listening.
+    #[arg(long, conflicts_with_all = ["listen", "open", "stop", "lsp", "print_config"])]
+    status: bool,
+
+    /// Stop the server listening on the selected socket.
+    #[arg(long, conflicts_with_all = ["listen", "open", "status", "lsp", "print_config"])]
+    stop: bool,
+
+    /// Force the server process to stop immediately.
+    #[arg(long, requires = "stop")]
+    force: bool,
+
     /// Print the one-time Helix languages.toml configuration.
-    #[arg(long, conflicts_with_all = ["listen", "open", "lsp"])]
+    #[arg(long, conflicts_with_all = ["listen", "open", "status", "stop", "lsp"])]
     print_config: bool,
 
     /// Run as the LSP sidecar. This is invoked by Helix, not by users.
-    #[arg(long, hide = true, conflicts_with_all = ["listen", "open", "print_config"])]
+    #[arg(long, hide = true, conflicts_with_all = ["listen", "open", "status", "stop", "print_config"])]
     lsp: bool,
 
     /// Override the Unix socket path (or set HXR_SOCKET).
@@ -82,12 +94,21 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
-    let action_count = [cli.listen, cli.open, cli.print_config, cli.lsp]
-        .into_iter()
-        .filter(|enabled| *enabled)
-        .count();
+    let action_count = [
+        cli.listen,
+        cli.open,
+        cli.status,
+        cli.stop,
+        cli.print_config,
+        cli.lsp,
+    ]
+    .into_iter()
+    .filter(|enabled| *enabled)
+    .count();
     if action_count != 1 {
-        return Err("choose exactly one of --listen, --open, or --print-config".into());
+        return Err(
+            "choose exactly one of --listen, --open, --status, --stop, or --print-config".into(),
+        );
     }
 
     if cli.print_config {
@@ -99,6 +120,29 @@ fn run() -> Result<(), String> {
     }
 
     let socket_path = resolve_socket_path(cli.socket.clone());
+
+    if cli.status {
+        if !cli.paths.is_empty() {
+            return Err("--status does not accept paths".into());
+        }
+        return report_status(&socket_path);
+    }
+
+    if cli.stop {
+        if !cli.paths.is_empty() {
+            return Err("--stop does not accept paths".into());
+        }
+        let request = if cli.force {
+            SocketRequest::ForceStop
+        } else {
+            SocketRequest::Stop
+        };
+        let message =
+            send_socket_request(&socket_path, &request).map_err(|error| error.to_string())?;
+        println!("{message}");
+        return Ok(());
+    }
+
     if cli.lsp {
         if !cli.paths.is_empty() {
             return Err("--lsp does not accept paths".into());
@@ -117,6 +161,18 @@ fn run() -> Result<(), String> {
         return Err("--open requires at least one path (or - for stdin)".into());
     }
     open_paths(cli.paths, &cli.stdin_name, &socket_path)
+}
+
+fn report_status(socket_path: &Path) -> Result<(), String> {
+    if socket_is_listening(socket_path).map_err(|error| error.to_string())? {
+        println!("listening on {}", socket_path.display());
+        Ok(())
+    } else {
+        Err(format!(
+            "no socket is listening on {}",
+            socket_path.display()
+        ))
+    }
 }
 
 fn launch_helix(cli: Cli, socket_path: PathBuf) -> Result<(), String> {
