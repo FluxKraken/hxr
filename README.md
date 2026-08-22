@@ -24,6 +24,16 @@ Helix 24.03 or newer is required.
 cargo install hx-remote
 ```
 
+You can also clone this repository and install from the local copy.
+
+```console
+git clone https://github.com/FluxKraken/hxr
+cd hxr
+cargo install --path .
+```
+
+### Helix LSP Config
+
 Add this once to `~/.config/helix/languages.toml` (or print the snippet with
 `hxr --print-config`; a copy is also in `examples/helix/languages.toml`):
 
