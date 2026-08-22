@@ -18,7 +18,7 @@ git diff | hxr --stdin-name changes.diff --open -
 Helix 24.03 or newer is required.
 
 ```console
-cargo install --path .
+cargo install hx-remote
 ```
 
 Add this once to `~/.config/helix/languages.toml` (or print the snippet with
