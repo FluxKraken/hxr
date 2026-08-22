@@ -22,6 +22,128 @@ impl Drop for ChildGuard {
 }
 
 #[test]
+fn bare_paths_launch_helix_with_the_requested_file_first() {
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("hxr.sock");
+    let sentinel = directory.path().join("cache/hx-remote/remote.hxremote");
+    let first_file = directory.path().join("first file.rs");
+    let positioned_file = format!("{}:3:2", directory.path().join("second.rs").display());
+    let hyphen_file = "-notes.md";
+
+    // Put launch options after the first path to ensure Clap does not consume
+    // known options as additional positional filenames.
+    let output = Command::new(env!("CARGO_BIN_EXE_hxr"))
+        .arg(&first_file)
+        .arg("--socket")
+        .arg(&socket)
+        .arg("--sentinel")
+        .arg(&sentinel)
+        .arg("--helix")
+        .arg("/bin/sh")
+        .arg("--helix-arg=-c")
+        .arg("--helix-arg=printf '%s\\n' \"$HXR_SOCKET\" \"$0\" \"$@\"")
+        .arg(&positioned_file)
+        .arg("--")
+        .arg(hyphen_file)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "one-shot hxr failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(sentinel.exists(), "one-shot launch did not create sentinel");
+
+    let arguments: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        arguments,
+        [
+            socket.to_string_lossy().into_owned(),
+            "--".to_owned(),
+            first_file.to_string_lossy().into_owned(),
+            positioned_file,
+            hyphen_file.to_owned(),
+            sentinel.to_string_lossy().into_owned(),
+        ]
+    );
+}
+
+#[test]
+fn split_layout_keeps_a_requested_file_focused() {
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("hxr.sock");
+    let sentinel = directory.path().join("remote.hxremote");
+    let requested_file = directory.path().join("requested.rs");
+
+    let output = hxr_command(&socket)
+        .arg("--sentinel")
+        .arg(&sentinel)
+        .arg("--helix")
+        .arg("/bin/sh")
+        .arg("--helix-arg=-c")
+        .arg("--helix-arg=printf '%s\\n' \"$@\"")
+        .arg("--helix-arg=--vsplit")
+        .arg(&requested_file)
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "split-layout hxr failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let arguments: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        arguments,
+        [
+            "--".to_owned(),
+            sentinel.to_string_lossy().into_owned(),
+            requested_file.to_string_lossy().into_owned(),
+        ]
+    );
+}
+
+#[test]
+fn implicit_launch_does_not_change_existing_cli_validation() {
+    let directory = tempdir().unwrap();
+    let socket = directory.path().join("hxr.sock");
+
+    let no_action = hxr_command(&socket).output().unwrap();
+    assert!(!no_action.status.success());
+    assert!(
+        String::from_utf8_lossy(&no_action.stderr).contains(
+            "choose exactly one of --listen, --open, --status, --stop, or --print-config"
+        )
+    );
+
+    let listen_with_path = hxr_command(&socket)
+        .args(["--listen", "README.md"])
+        .output()
+        .unwrap();
+    assert!(!listen_with_path.status.success());
+    assert!(
+        String::from_utf8_lossy(&listen_with_path.stderr)
+            .contains("--listen does not accept paths; use --helix-arg for Helix options")
+    );
+
+    let stdin_without_open = hxr_command(&socket).arg("-").output().unwrap();
+    assert!(!stdin_without_open.status.success());
+    assert!(
+        String::from_utf8_lossy(&stdin_without_open.stderr)
+            .contains("stdin (-) requires --open and a listening Helix instance")
+    );
+}
+
+#[test]
 fn opens_files_with_positions_and_piped_scratch_text() {
     let directory = tempdir().unwrap();
     let socket = directory.path().join("hxr.sock");

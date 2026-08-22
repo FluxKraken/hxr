@@ -25,8 +25,8 @@ language-servers = ["hx-remote"]
 #[command(
     name = "hxr",
     version,
-    about = "Open files in an existing Helix session",
-    after_help = "Examples:\n  hxr --listen\n  hxr --status\n  hxr --open src/main.rs Cargo.toml\n  hxr --open src/main.rs:50:12\n  hxr --stop\n  git diff | hxr --stdin-name changes.diff --open -"
+    about = "Open files in a new or existing Helix session",
+    after_help = "Examples:\n  hxr README.md\n  hxr --listen\n  hxr --status\n  hxr --open src/main.rs Cargo.toml\n  hxr --open src/main.rs:50:12\n  hxr --stop\n  git diff | hxr --stdin-name changes.diff --open -"
 )]
 struct Cli {
     /// Launch Helix with the sentinel document that keeps the bridge alive.
@@ -61,15 +61,15 @@ struct Cli {
     #[arg(long, env = SOCKET_ENV, value_name = "PATH")]
     socket: Option<PathBuf>,
 
-    /// Helix executable used by --listen.
+    /// Helix executable used when launching a new session.
     #[arg(long, default_value = "hx", value_name = "COMMAND")]
     helix: OsString,
 
-    /// Override the sentinel file used by --listen.
+    /// Override the sentinel file used when launching a new session.
     #[arg(long, value_name = "PATH")]
     sentinel: Option<PathBuf>,
 
-    /// Pass an extra argument to Helix when using --listen; may be repeated.
+    /// Pass an extra argument when launching Helix; may be repeated.
     #[arg(long, action = ArgAction::Append, allow_hyphen_values = true, value_name = "ARG")]
     helix_arg: Vec<OsString>,
 
@@ -77,8 +77,9 @@ struct Cli {
     #[arg(long, default_value = "stdin.txt", value_name = "NAME")]
     stdin_name: String,
 
-    /// Files for --open. Append :line[:column] to select a position; use - for stdin.
-    #[arg(value_name = "PATH", allow_hyphen_values = true)]
+    /// Files to open. Without an action, launches Helix; with --open, uses the current session.
+    /// Append :line[:column] to select a position; use - with --open for stdin.
+    #[arg(value_name = "PATH")]
     paths: Vec<OsString>,
 }
 
@@ -105,7 +106,7 @@ fn run() -> Result<(), String> {
     .into_iter()
     .filter(|enabled| *enabled)
     .count();
-    if action_count != 1 {
+    if action_count > 1 || (action_count == 0 && cli.paths.is_empty()) {
         return Err(
             "choose exactly one of --listen, --open, --status, --stop, or --print-config".into(),
         );
@@ -120,6 +121,17 @@ fn run() -> Result<(), String> {
     }
 
     let socket_path = resolve_socket_path(cli.socket.clone());
+
+    if action_count == 0 {
+        if cli
+            .paths
+            .iter()
+            .any(|path| path.as_os_str() == OsStr::new("-"))
+        {
+            return Err("stdin (-) requires --open and a listening Helix instance".into());
+        }
+        return launch_helix(cli, socket_path);
+    }
 
     if cli.status {
         if !cli.paths.is_empty() {
@@ -191,11 +203,28 @@ fn launch_helix(cli: Cli, socket_path: PathBuf) -> Result<(), String> {
         .open(&sentinel)
         .map_err(|error| format!("cannot create sentinel {}: {error}", sentinel.display()))?;
 
-    let error = Command::new(&cli.helix)
-        .args(&cli.helix_arg)
-        .arg(&sentinel)
-        .env(SOCKET_ENV, &socket_path)
-        .exec();
+    let uses_split_layout = cli
+        .helix_arg
+        .iter()
+        .any(|argument| argument == OsStr::new("--vsplit") || argument == OsStr::new("--hsplit"));
+    let mut command = Command::new(&cli.helix);
+    command.args(&cli.helix_arg);
+    if cli.paths.is_empty() {
+        command.arg(&sentinel);
+    } else {
+        // Keep Helix from interpreting a filename that starts with `-` as an option.
+        command.arg("--");
+        if uses_split_layout {
+            // Split layouts focus the last startup file, so retain the original
+            // sentinel-first order and leave a requested file focused.
+            command.arg(&sentinel).args(&cli.paths);
+        } else {
+            // The normal layout keeps its first startup file focused. The sentinel
+            // can come last: its language server still starts in the background.
+            command.args(&cli.paths).arg(&sentinel);
+        }
+    }
+    let error = command.env(SOCKET_ENV, &socket_path).exec();
     Err(format!(
         "cannot launch {}: {error}",
         cli.helix.to_string_lossy()

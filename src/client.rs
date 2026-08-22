@@ -30,7 +30,7 @@ pub fn send_socket_request(socket_path: &Path, request: &SocketRequest) -> io::R
         io::Error::new(
             error.kind(),
             format!(
-                "cannot connect to {}: {error}; is `hxr --listen` running?",
+                "cannot connect to {}: {error}; is a receiving Helix session running?",
                 socket_path.display()
             ),
         )

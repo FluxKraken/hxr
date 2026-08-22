@@ -1,12 +1,13 @@
 # hx-remote | hxr
 
-`hx-remote` is a small Unix-only bridge for opening files in an already-running
-[Helix](https://helix-editor.com/) session. It uses a Unix-domain socket for local
+`hx-remote` is a small Unix-only bridge for opening files in new or already-running
+[Helix](https://helix-editor.com/) sessions. It uses a Unix-domain socket for local
 commands and Helix's LSP `window/showDocument` support to open and focus files.
 
 The installed executable is named `hxr`:
 
 ```console
+hxr README.md
 hxr --listen
 hxr --status
 hxr --open src/main.rs Cargo.toml
@@ -46,8 +47,23 @@ hx --health hx-remote
 
 ## Use
 
-Start the receiving Helix instance from the directory you want to use as its
-workspace:
+To start a receiving Helix instance and open files in one command, pass the
+paths directly:
+
+```console
+hxr README.md
+hxr src/main.rs:50:12 Cargo.toml
+```
+
+This launches Helix with the requested files followed by the bridge's sentinel
+buffer. Several files may be passed. In the normal layout Helix focuses the
+first one; when using `--helix-arg=--vsplit` or `--helix-arg=--hsplit`, the last
+requested split is focused. The sentinel starts the bridge in the background.
+Use `--` before a filename that begins with a hyphen, for example
+`hxr -- -notes.md`.
+
+The original two-command workflow remains available. Start the receiving Helix
+instance from the directory you want to use as its workspace:
 
 ```console
 hxr --listen
@@ -55,7 +71,7 @@ hxr --listen
 
 This creates and opens a small sentinel file under the user cache directory.
 Keep that buffer open: its language server is the bridge. From another process,
-shell, or file explorer, run:
+shell, or file explorer, open files in that instance with:
 
 ```console
 hxr --open /absolute/path/to/file
@@ -65,9 +81,10 @@ Relative paths are resolved by the sending `hxr` process, so file explorers may
 pass either relative or absolute paths. Several files may be sent in one call;
 Helix focuses the last one.
 
-Positions use one-based line and column numbers:
+Positions use one-based line and column numbers in either workflow:
 
 ```console
+hxr src/main.rs:50:12
 hxr --open src/main.rs:50
 hxr --open src/main.rs:50:12
 ```
@@ -89,10 +106,12 @@ HXR_SOCKET=/tmp/project-a.sock hxr --listen
 HXR_SOCKET=/tmp/project-a.sock hxr --open src/lib.rs
 ```
 
-Extra Helix arguments can be supplied by repeating `--helix-arg`:
+Extra Helix arguments can be supplied when launching a session by repeating
+`--helix-arg`:
 
 ```console
 hxr --helix-arg=-w --helix-arg=/tmp/helix-working-directory --listen
+hxr --helix-arg=-w --helix-arg=/tmp/helix-working-directory README.md
 ```
 
 Check whether the selected socket is open and accepting connections with:
@@ -109,8 +128,11 @@ not close Helix itself.
 
 ## How it works
 
-Helix starts `hxr --lsp` for the `.hxremote` sentinel buffer. That process
-performs the minimal LSP initialization handshake and listens on a local Unix
-socket. `hxr --open` sends a path to the socket, and the sidecar emits a
-`window/showDocument` request with `takeFocus = true`. The socket is permissioned
-to the current user (`0600`) and stale socket files are removed safely at startup.
+When paths are passed directly, `hxr` launches Helix with those files followed
+by the `.hxremote` sentinel buffer (or reverses that file order for a split
+layout). This keeps a requested file focused while Helix starts `hxr --lsp` for
+the sentinel in the background. That process performs the minimal LSP
+initialization handshake and listens on a local Unix socket. Later, `hxr --open`
+sends a path to the socket, and the sidecar emits a `window/showDocument` request
+with `takeFocus = true`. The socket is permissioned to the current user (`0600`)
+and stale socket files are removed safely at startup.
