@@ -27,7 +27,7 @@ cargo install hx-remote
 You can also clone this repository and install from the local copy.
 
 ```console
-git clone https://github.com/FluxKraken/hxr
+git clone https://github.com/FluxKraken/hxr.git
 cd hxr
 cargo install --path .
 ```
