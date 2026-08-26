@@ -57,6 +57,10 @@ struct Cli {
     #[arg(long, hide = true, conflicts_with_all = ["listen", "open", "status", "stop", "print_config"])]
     lsp: bool,
 
+    /// Put the socket in the current working directory using a standard name hxr.sock.
+    #[arg(long, conflicts_with = "socket")]
+    local: bool,
+
     /// Override the Unix socket path (or set HXR_SOCKET).
     #[arg(long, env = SOCKET_ENV, value_name = "PATH")]
     socket: Option<PathBuf>,
@@ -120,7 +124,13 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let socket_path = resolve_socket_path(cli.socket.clone());
+    let socket_path = if cli.local {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot determine current directory for --local: {}", e))?
+            .join("hxr.sock")
+    } else {
+        resolve_socket_path(cli.socket.clone())
+    };
 
     if action_count == 0 {
         if cli

@@ -354,6 +354,42 @@ fn force_stop_kills_the_server_and_removes_its_socket() {
     assert!(!socket.exists(), "forced stop left the socket behind");
 }
 
+#[test]
+fn local_flag_uses_current_directory() {
+    let directory = tempdir().unwrap();
+
+    // Spawn server with --local
+    let child = Command::new(env!("CARGO_BIN_EXE_hxr"))
+        .current_dir(directory.path())
+        .args(["--local", "--lsp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut child_guard = ChildGuard(child);
+
+    let socket = directory.path().join("hxr.sock");
+    wait_for_path(&socket);
+
+    // Stop server with --local
+    let stopped = Command::new(env!("CARGO_BIN_EXE_hxr"))
+        .current_dir(directory.path())
+        .args(["--local", "--stop"])
+        .output()
+        .unwrap();
+    assert!(
+        stopped.status.success(),
+        "local stop failed: {}",
+        String::from_utf8_lossy(&stopped.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&stopped.stdout).trim(),
+        "server stopping"
+    );
+    assert!(child_guard.0.wait().unwrap().success());
+}
+
 fn spawn_server(socket: &Path) -> ChildGuard {
     let child = Command::new(env!("CARGO_BIN_EXE_hxr"))
         .args(["--socket", socket.to_str().unwrap(), "--lsp"])
