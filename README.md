@@ -8,11 +8,11 @@ The installed executable is named `hxr`:
 
 ```console
 hxr README.md
-hxr --listen
+hxr --listen --name main
 hxr --status
-hxr --open src/main.rs Cargo.toml
+hxr --open 0:src/main.rs main:Cargo.toml
 hxr --open src/main.rs:50:12
-hxr --stop
+hxr --stop --index 0
 git diff | hxr --stdin-name changes.diff --open -
 ```
 
@@ -107,14 +107,37 @@ detection:
 git diff | hxr --stdin-name working-tree.diff --open -
 ```
 
-The default socket is `$XDG_RUNTIME_DIR/hx-remote.sock` when that directory is
-available, otherwise a per-user socket in the system temporary directory. Set
-`HXR_SOCKET` or pass `--socket PATH` to run independent Helix listeners:
+### Managing Multiple Instances
 
+You can run multiple `hxr` sessions concurrently. `hxr` maintains a registry of active instances, allowing you to name them or target them easily.
+
+To start a named session, use the `--name` flag:
 ```console
-HXR_SOCKET=/tmp/project-a.sock hxr --listen
-HXR_SOCKET=/tmp/project-a.sock hxr --open src/lib.rs
+hxr --listen --name main
+hxr --listen --name kide
 ```
+
+You can view all running instances, including their PIDs and zero-based indexes, by running:
+```console
+$ hxr --status
+Active instances:
+[0] pid 12345 "main" - /run/user/1000/hx-remote-main.sock
+[1] pid 54321 "kide" - /run/user/1000/hx-remote-kide.sock
+```
+
+When opening files, `hxr` makes targeting instances seamless:
+- **Single Instance:** If there is exactly one `hxr` session running, a simple `hxr --open file.txt` will automatically detect and use it.
+- **Prefix Syntax:** If you have multiple sessions, you can target specific ones by prepending the zero-based index or name to the file path:
+  ```console
+  hxr --open 0:src/main.rs kide:Cargo.toml
+  ```
+- **CLI Flags:** You can also target instances explicitly using `--name`, `--index`, or `--pid`. This is supported for any command (`--open`, `--status`, `--stop`):
+  ```console
+  hxr --open --index 0 src/main.rs
+  hxr --stop --name kide
+  ```
+
+If you prefer localized or completely isolated configurations, you can use the `--local` flag to drop a local `hxr.sock` in your current working directory. You can also explicitly set `HXR_SOCKET` or pass `--socket PATH`.
 
 Extra Helix arguments can be supplied when launching a session by repeating
 `--helix-arg`:
@@ -132,9 +155,10 @@ hxr --status
 
 The command exits successfully while a listener is present and unsuccessfully
 otherwise. Stop the bridge sidecar gracefully with `hxr --stop`. If it is not
-responding normally, `hxr --stop --force` terminates it immediately. Both
-commands affect only the server selected by `--socket` or `HXR_SOCKET`; they do
-not close Helix itself.
+responding normally, `hxr --stop --force` terminates it immediately. These commands will
+automatically target the single running instance if only one is active, or you can 
+target a specific server using `--name`, `--index`, `--pid`, `--socket`, or `HXR_SOCKET`. 
+They do not close Helix itself.
 
 ## How it works
 

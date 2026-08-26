@@ -4,6 +4,7 @@
 compile_error!("hx-remote currently requires Unix-domain sockets");
 
 mod client;
+mod registry;
 mod server;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use url::Url;
 
 pub use client::{send_socket_request, socket_is_listening};
+pub use registry::*;
 pub use server::run_server;
 
 pub const SOCKET_ENV: &str = "HXR_SOCKET";
@@ -133,25 +135,38 @@ pub fn absolute_path(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-pub fn resolve_socket_path(explicit: Option<PathBuf>) -> PathBuf {
+pub fn resolve_socket_path(explicit: Option<PathBuf>, name: Option<&str>) -> PathBuf {
     explicit
         .or_else(|| {
             env::var_os(SOCKET_ENV)
                 .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         })
-        .unwrap_or_else(default_socket_path)
+        .unwrap_or_else(|| default_socket_path(name))
 }
 
-pub fn default_socket_path() -> PathBuf {
+pub fn default_socket_path(name: Option<&str>) -> PathBuf {
+    let filename = if let Some(n) = name {
+        format!("hx-remote-{}.sock", n)
+    } else {
+        "hx-remote.sock".to_string()
+    };
+
     if let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty()) {
-        return PathBuf::from(runtime_dir).join("hx-remote.sock");
+        return PathBuf::from(runtime_dir).join(filename);
     }
 
     // The uid prevents users from contending for the same name on systems where
     // the temporary directory is shared (most notably /tmp on Linux).
     let uid = unsafe { libc::geteuid() };
-    env::temp_dir().join(format!("hx-remote-{uid}.sock"))
+
+    let filename = if let Some(n) = name {
+        format!("hx-remote-{uid}-{}.sock", n)
+    } else {
+        format!("hx-remote-{uid}.sock")
+    };
+
+    env::temp_dir().join(filename)
 }
 
 pub fn default_sentinel_path() -> PathBuf {

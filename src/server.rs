@@ -58,12 +58,21 @@ impl SocketIdentity {
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
+        crate::registry::unregister_instance(std::process::id());
         self.identity.remove_if_same();
     }
 }
 
 pub fn run_server(socket_path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let (listener, socket_guard) = bind_socket(&socket_path)?;
+
+    let name = std::env::var("HXR_NAME").ok();
+    crate::registry::register_instance(&crate::registry::InstanceInfo {
+        pid: std::process::id(),
+        socket_path: socket_path.clone(),
+        name,
+    })?;
+
     let (event_tx, event_rx) = mpsc::channel();
 
     spawn_lsp_reader(event_tx.clone());

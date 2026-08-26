@@ -26,11 +26,11 @@ language-servers = ["hx-remote"]
     name = "hxr",
     version,
     about = "Open files in a new or existing Helix session",
-    after_help = "Examples:\n  hxr README.md\n  hxr --listen\n  hxr --status\n  hxr --open src/main.rs Cargo.toml\n  hxr --open src/main.rs:50:12\n  hxr --stop\n  git diff | hxr --stdin-name changes.diff --open -"
+    after_help = "Examples:\n  hxr README.md\n  hxr --listen --name main\n  hxr --status\n  hxr --open 0:src/main.rs main:Cargo.toml\n  hxr --open src/main.rs:50:12\n  hxr --stop --index 0\n  git diff | hxr --stdin-name changes.diff --open -"
 )]
 struct Cli {
     /// Launch Helix with the sentinel document that keeps the bridge alive.
-    #[arg(long, conflicts_with_all = ["open", "status", "stop", "lsp", "print_config"])]
+    #[arg(long, conflicts_with_all = ["open", "status", "stop", "lsp", "print_config", "index", "pid"])]
     listen: bool,
 
     /// Send the following path or paths to the listening Helix instance.
@@ -50,12 +50,24 @@ struct Cli {
     force: bool,
 
     /// Print the one-time Helix languages.toml configuration.
-    #[arg(long, conflicts_with_all = ["listen", "open", "status", "stop", "lsp"])]
+    #[arg(long, conflicts_with_all = ["listen", "open", "status", "stop", "lsp", "index", "pid"])]
     print_config: bool,
 
     /// Run as the LSP sidecar. This is invoked by Helix, not by users.
-    #[arg(long, hide = true, conflicts_with_all = ["listen", "open", "status", "stop", "print_config"])]
+    #[arg(long, hide = true, conflicts_with_all = ["listen", "open", "status", "stop", "print_config", "index", "pid"])]
     lsp: bool,
+
+    /// Assign a session name to the listening instance.
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+
+    /// Target a specific instance by its zero-based index (e.g., from --status).
+    #[arg(long, value_name = "INDEX", conflicts_with = "name")]
+    index: Option<usize>,
+
+    /// Target a specific instance by its process ID (e.g., from --status).
+    #[arg(long, value_name = "PID", conflicts_with_all = ["name", "index"])]
+    pid: Option<u32>,
 
     /// Put the socket in the current working directory using a standard name hxr.sock.
     #[arg(long, conflicts_with = "socket")]
@@ -129,7 +141,39 @@ fn run() -> Result<(), String> {
             .map_err(|e| format!("cannot determine current directory for --local: {}", e))?
             .join("hxr.sock")
     } else {
-        resolve_socket_path(cli.socket.clone())
+        resolve_socket_path(cli.socket.clone(), cli.name.as_deref())
+    };
+
+    let mut resolved_target_path = None;
+    if let Some(idx) = cli.index {
+        let instances = hx_remote::get_active_instances();
+        if let Some(instance) = instances.get(idx) {
+            resolved_target_path = Some(instance.socket_path.clone());
+        } else {
+            return Err(format!("no active hx-remote instance at index {}", idx));
+        }
+    } else if let Some(pid) = cli.pid {
+        let instances = hx_remote::get_active_instances();
+        if let Some(instance) = instances.iter().find(|i| i.pid == pid) {
+            resolved_target_path = Some(instance.socket_path.clone());
+        } else {
+            return Err(format!(
+                "no active hx-remote instance found with pid {}",
+                pid
+            ));
+        }
+    }
+
+    let explicit_socket = if let Some(path) = &resolved_target_path {
+        Some(path.as_path())
+    } else if cli.local
+        || cli.socket.is_some()
+        || std::env::var_os(SOCKET_ENV).is_some()
+        || cli.name.is_some()
+    {
+        Some(socket_path.as_path())
+    } else {
+        None
     };
 
     if action_count == 0 {
@@ -147,20 +191,34 @@ fn run() -> Result<(), String> {
         if !cli.paths.is_empty() {
             return Err("--status does not accept paths".into());
         }
-        return report_status(&socket_path);
+        return report_status(&socket_path, explicit_socket);
     }
 
     if cli.stop {
         if !cli.paths.is_empty() {
             return Err("--stop does not accept paths".into());
         }
+
+        let target_socket = if let Some(explicit) = explicit_socket {
+            explicit.to_path_buf()
+        } else {
+            let instances = hx_remote::get_active_instances();
+            if instances.len() == 1 {
+                instances[0].socket_path.clone()
+            } else if instances.len() > 1 {
+                return Err("multiple active instances found, please specify which one to stop (e.g., using --name)".into());
+            } else {
+                socket_path.clone()
+            }
+        };
+
         let request = if cli.force {
             SocketRequest::ForceStop
         } else {
             SocketRequest::Stop
         };
         let message =
-            send_socket_request(&socket_path, &request).map_err(|error| error.to_string())?;
+            send_socket_request(&target_socket, &request).map_err(|error| error.to_string())?;
         println!("{message}");
         return Ok(());
     }
@@ -182,19 +240,44 @@ fn run() -> Result<(), String> {
     if cli.paths.is_empty() {
         return Err("--open requires at least one path (or - for stdin)".into());
     }
-    open_paths(cli.paths, &cli.stdin_name, &socket_path)
+    open_paths(cli.paths, &cli.stdin_name, &socket_path, explicit_socket)
 }
 
-fn report_status(socket_path: &Path) -> Result<(), String> {
-    if socket_is_listening(socket_path).map_err(|error| error.to_string())? {
-        println!("listening on {}", socket_path.display());
-        Ok(())
-    } else {
-        Err(format!(
-            "no socket is listening on {}",
-            socket_path.display()
-        ))
+fn report_status(socket_path: &Path, explicit_socket: Option<&Path>) -> Result<(), String> {
+    if let Some(explicit) = explicit_socket {
+        if socket_is_listening(explicit).map_err(|error| error.to_string())? {
+            println!("listening on {}", explicit.display());
+            return Ok(());
+        }
+        return Err(format!("no socket is listening on {}", explicit.display()));
     }
+
+    let instances = hx_remote::get_active_instances();
+    if instances.is_empty() {
+        // Fallback to checking the exact socket path just in case
+        if socket_is_listening(socket_path).map_err(|error| error.to_string())? {
+            println!("listening on {}", socket_path.display());
+            return Ok(());
+        }
+        return Err("no active hx-remote instances found".into());
+    }
+
+    println!("Active instances:");
+    for (i, instance) in instances.iter().enumerate() {
+        let name_info = instance
+            .name
+            .as_deref()
+            .map(|n| format!(" \"{}\"", n))
+            .unwrap_or_default();
+        println!(
+            "[{}] pid {}{} - {}",
+            i,
+            instance.pid,
+            name_info,
+            instance.socket_path.display()
+        );
+    }
+    Ok(())
 }
 
 fn launch_helix(cli: Cli, socket_path: PathBuf) -> Result<(), String> {
@@ -234,24 +317,88 @@ fn launch_helix(cli: Cli, socket_path: PathBuf) -> Result<(), String> {
             command.args(&cli.paths).arg(&sentinel);
         }
     }
-    let error = command.env(SOCKET_ENV, &socket_path).exec();
+    let mut error = command.env(SOCKET_ENV, &socket_path);
+    if let Some(name) = &cli.name {
+        error = error.env("HXR_NAME", name);
+    }
+    let error = error.exec();
     Err(format!(
         "cannot launch {}: {error}",
         cli.helix.to_string_lossy()
     ))
 }
 
-fn open_paths(paths: Vec<OsString>, stdin_name: &str, socket_path: &Path) -> Result<(), String> {
-    let stdin_count = paths
-        .iter()
-        .filter(|path| path.as_os_str() == OsStr::new("-"))
-        .count();
-    if stdin_count > 1 {
-        return Err("stdin (-) can only be opened once per invocation".into());
-    }
+fn open_paths(
+    paths: Vec<OsString>,
+    stdin_name: &str,
+    default_socket_path: &Path,
+    explicit_socket: Option<&Path>,
+) -> Result<(), String> {
+    let instances = hx_remote::get_active_instances();
+
+    let mut stdin_opened = false;
 
     for input in paths {
-        let request = if input.as_os_str() == OsStr::new("-") {
+        let input_str = input.to_string_lossy();
+        let (socket_path, actual_input) = if let Some((prefix, rest)) = input_str.split_once(':') {
+            if let Ok(idx) = prefix.parse::<usize>() {
+                if let Some(instance) = instances.get(idx) {
+                    (instance.socket_path.as_path(), rest.to_owned())
+                } else {
+                    return Err(format!("no active hx-remote instance at index {}", idx));
+                }
+            } else {
+                let matching: Vec<_> = instances
+                    .iter()
+                    .filter(|i| i.name.as_deref() == Some(prefix))
+                    .collect();
+                if matching.len() == 1 {
+                    (matching[0].socket_path.as_path(), rest.to_owned())
+                } else if matching.len() > 1 {
+                    return Err(format!("multiple instances found with name \"{}\"", prefix));
+                } else if prefix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    && !prefix.is_empty()
+                    && (rest.starts_with('/')
+                        || rest.starts_with("./")
+                        || rest.starts_with("../")
+                        || rest.starts_with("~/"))
+                {
+                    return Err(format!(
+                        "no active hx-remote instance found with name \"{}\"",
+                        prefix
+                    ));
+                } else {
+                    // Not a matched prefix, handle as normal path
+                    if let Some(explicit) = explicit_socket {
+                        (explicit, input_str.into_owned())
+                    } else if instances.len() == 1 {
+                        (instances[0].socket_path.as_path(), input_str.into_owned())
+                    } else if instances.len() > 1 {
+                        return Err("multiple active instances found, please specify which one to use (e.g., 0:file or name:file)".to_string());
+                    } else {
+                        (default_socket_path, input_str.into_owned())
+                    }
+                }
+            }
+        } else {
+            if let Some(explicit) = explicit_socket {
+                (explicit, input_str.into_owned())
+            } else if instances.len() == 1 {
+                (instances[0].socket_path.as_path(), input_str.into_owned())
+            } else if instances.len() > 1 {
+                return Err("multiple active instances found, please specify which one to use (e.g., 0:file or name:file)".to_string());
+            } else {
+                (default_socket_path, input_str.into_owned())
+            }
+        };
+
+        let request = if actual_input == "-" {
+            if stdin_opened {
+                return Err("stdin (-) can only be opened once per invocation".into());
+            }
+            stdin_opened = true;
             let mut contents = String::new();
             io::stdin()
                 .read_to_string(&mut contents)
@@ -261,7 +408,8 @@ fn open_paths(paths: Vec<OsString>, stdin_name: &str, socket_path: &Path) -> Res
                 name: stdin_name.to_owned(),
             }
         } else {
-            let target = parse_target(&input)?;
+            let actual_osstr = OsString::from(actual_input);
+            let target = parse_target(&actual_osstr)?;
             let path = absolute_path(&target.path)
                 .map_err(|error| format!("cannot resolve {}: {error}", target.path.display()))?;
             SocketRequest::Open {
