@@ -1,3 +1,5 @@
+
+
 # hx-remote | hxr
 
 `hx-remote` is a small Unix-only bridge for opening files in new or already-running
@@ -100,7 +102,7 @@ hxr --open src/main.rs:50:12
 ```
 
 To open piped text, use `-`. The bridge keeps a temporary file alive for the
-rest of the Helix session. `--stdin-name` supplies an extension for syntax
+rest of the Helix session. `--stdin-name` supplies a filename for syntax
 detection:
 
 ```console
